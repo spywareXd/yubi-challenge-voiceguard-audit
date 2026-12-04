@@ -1,0 +1,47 @@
+[project]
+name = "voiceguard"
+version = "0.1.0"
+description = "Policy and safety auditing for AI voice agent calls"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi==0.165.1",
+    "numpy==2.5.5",
+    "pydantic==2.14.4",
+    "scikit-learn==1.9.1",
+    "tzdata==2026.6",
+    "uvicorn==0.55.0",
+]
+
+[build-system]
+requires = ["hatchling==1.29.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/voiceguard"]
+
+[dependency-groups]
+dev = [
+    "httpx==0.29.0",
+    "hypothesis==6.170.28",
+    "pytest==9.2.0",
+    "ruff==0.17.6",
+]
+
+[project.scripts]
+voiceguard = "voiceguard.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["voiceguard", "conftest"]
