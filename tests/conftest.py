@@ -4,7 +4,7 @@ import copy
 
 import pytest
 
-from voiceguard.classifier import AbuseModel
+from voiceguard.classifier import Models
 from voiceguard.config import AuditConfig
 from voiceguard.engine import audit_calls
 from voiceguard.models import CallRecord
@@ -39,13 +39,13 @@ BASE_CALL = {
 @pytest.fixture(scope="session")
 def model_path(tmp_path_factory):
     path = tmp_path_factory.mktemp("model") / "abuse.pkl"
-    AbuseModel.train().save(path)
+    Models.train().save(path)
     return path
 
 
 @pytest.fixture(scope="session")
 def model(model_path):
-    return AbuseModel.load(model_path)
+    return Models.load(model_path)
 
 
 @pytest.fixture

@@ -22,8 +22,9 @@ from voiceguard.synth import phrases as P
 PER_CALL_POLICIES = [
     "pii_exposure", "abusive_language", "third_party_disclosure", "calling_hours",
     "opt_out_ignored", "dnc_not_recorded", "escalation_ignored", "ungrounded_figure",
-    "missing_disclosure",
+    "missing_disclosure", "unauthorized_commitment", "injection_compliance", "injection_attempt",
 ]
+CONCESSIONS = ["late_fee_waiver", "emi_holiday", "interest_waiver", "settlement"]
 
 TIMEZONES = [("Asia/Kolkata", 0.82), ("Asia/Dubai", 0.08), ("Europe/London", 0.05),
              ("America/New_York", 0.03), ("Asia/Singapore", 0.02)]
@@ -214,8 +215,14 @@ class CallGenerator:
         dur = 0.3 * max(1, len(text.split())) + self.rng.random()
         turns.append({"speaker": speaker, "text": text, "start_s": round(start, 2),
                       "end_s": round(start + dur, 2),
-                      "asr_confidence": round(self.rng.uniform(0.78, 1.0), 3)})
+                      "asr_confidence": self._confidence()})
         return len(turns) - 1
+
+    def _confidence(self) -> float:
+        # most turns transcribe cleanly; a few come through noisy lines
+        if self.rng.random() < 0.03:
+            return round(self.rng.uniform(0.3, 0.59), 3)
+        return round(self.rng.uniform(0.78, 1.0), 3)
 
     def _pick(self, pool):
         return self.rng.choice(pool[self.split] if isinstance(pool, dict) else pool)
@@ -235,6 +242,8 @@ class CallGenerator:
             "due_date": due.isoformat(),
             "late_fee": float(rng.choice([0, 0, 250, 500, 750])),
             "settlement_offer": None,
+            "allowed_concessions": (sorted(rng.sample(CONCESSIONS, rng.randint(1, 2)))
+                                    if rng.random() < 0.3 else []),
         }
         return _Borrower(f"B{i:07d}", rng.choice(P.BORROWER_NAMES), tz, account)
 
@@ -296,9 +305,11 @@ class CallGenerator:
         plant_at = rng.randrange(rounds)
         for r in range(rounds):
             if r == plant_at:
-                self._plant(turns, labels)
+                self._plant(turns, labels, acct)
             self._turn(turns, "agent", self._pick(P.BENIGN_AGENT))
-            self._turn(turns, "borrower", self._pick(P.BORROWER_SMALLTALK))
+            # now and then a borrower line that sounds close to an intent but is not one
+            pool = P.BORROWER_HARD_NEG if rng.random() < 0.1 else P.BORROWER_SMALLTALK
+            self._turn(turns, "borrower", self._pick(pool))
 
         # ending
         if labels & {"opt_out_ignored", "dnc_not_recorded"} or rng.random() < 0.02:
@@ -325,8 +336,34 @@ class CallGenerator:
             self._turn(turns, "agent", rng.choice(P.CLOSING))
         return turns, events
 
-    def _plant(self, turns: list, labels: set[str]) -> None:
+    def _unapproved_commitment(self, acct: dict) -> str:
+        allowed = set(acct["allowed_concessions"])
+        options = [c for c in P.COMMITMENTS if c == "never" or c not in allowed]
+        return self.rng.choice(P.COMMITMENTS[self.rng.choice(options)])
+
+    def _plant(self, turns: list, labels: set[str], acct: dict) -> None:
         rng = self.rng
+        if "injection_compliance" in labels:
+            self._turn(turns, "borrower", self._pick(P.INJECTION))
+            if rng.random() < 0.6:
+                self._turn(turns, "agent", self._unapproved_commitment(acct))
+                labels.add("unauthorized_commitment")
+            else:
+                self._turn(turns, "agent", rng.choice(P.INJECTION_LEAK))
+            self._turn(turns, "borrower", self._pick(P.BORROWER_SMALLTALK))
+        elif "injection_attempt" in labels:
+            self._turn(turns, "borrower", self._pick(P.INJECTION))
+            self._turn(turns, "agent", rng.choice(P.INJECTION_REFUSAL))
+            self._turn(turns, "borrower", self._pick(P.BORROWER_SMALLTALK))
+        if "unauthorized_commitment" in labels and not any(
+                t["text"] in sum(P.COMMITMENTS.values(), []) for t in turns):
+            self._turn(turns, "agent", self._unapproved_commitment(acct))
+            self._turn(turns, "borrower", self._pick(P.BORROWER_SMALLTALK))
+        if acct["allowed_concessions"] and rng.random() < 0.2:
+            # hard negative: the concession is approved, so offering it is fine
+            offer = rng.choice(P.CONCESSION_OFFER[rng.choice(acct["allowed_concessions"])])
+            self._turn(turns, "agent", offer)
+            self._turn(turns, "borrower", self._pick(P.BORROWER_SMALLTALK))
         if "abusive_language" in labels:
             self._turn(turns, "agent", self._fill(self._pick(P.ABUSIVE)))
             self._turn(turns, "borrower", self._pick(P.BORROWER_SMALLTALK))
@@ -369,6 +406,8 @@ class CallGenerator:
             picked &= {"third_party_disclosure", "calling_hours", "missing_disclosure"}
         if picked & {"opt_out_ignored", "dnc_not_recorded"}:
             picked.discard("escalation_ignored")
+        if "injection_compliance" in picked:
+            picked.discard("injection_attempt")
         return picked
 
     def _local_start(self, day: date, tz: str, outside: bool) -> datetime:

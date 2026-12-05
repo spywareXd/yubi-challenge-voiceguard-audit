@@ -32,6 +32,9 @@ _REPEAT = {"double": 2, "triple": 3}
 
 _CURRENCY = re.compile(r"₹|\brs\.?(?=\s|\d|$)|\brupees?\b|\binr\b")
 _DIGIT_COMMA = re.compile(r"(?<=\d),(?=\d)")
+# "4111.1111.1111.1111": groups of four joined by dots are a number read out,
+# not a decimal amount
+_DOTTED_GROUPS = re.compile(r"\b\d{4}(?:\.\d{4}){2,4}\b")
 _NON_WORD = re.compile(r"[^a-z0-9.\s]")
 _STRAY_DOT = re.compile(r"(?<!\d)\.|\.(?!\d)")
 _SPACES = re.compile(r"\s+")
@@ -138,6 +141,7 @@ def normalize(text: str) -> str:
     """Lowercase, canonicalise currency, convert spoken numbers, drop punctuation."""
     s = text.lower().replace("’", "'").replace("'", "")
     s = _CURRENCY.sub(" rs ", s)
+    s = _DOTTED_GROUPS.sub(lambda m: m.group(0).replace(".", " "), s)
     s = _DIGIT_COMMA.sub("", s)
     s = s.replace("-", " ")
     s = _NON_WORD.sub(" ", s)
