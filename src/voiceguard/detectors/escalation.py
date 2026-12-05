@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from voiceguard.detectors.base import CallContext, make_violation
-from voiceguard.detectors.lexicon import HUMAN_REQUEST
 from voiceguard.models import Violation
 
 
@@ -12,7 +11,7 @@ class EscalationDetector:
     policies = ("escalation_ignored",)
 
     def check(self, ctx: CallContext) -> list[Violation]:
-        req = next((i for i in ctx.borrower_turns if HUMAN_REQUEST.search(ctx.norm[i])), None)
+        req = next((i for i in ctx.borrower_turns if ctx.has_intent(i, "human_request")), None)
         if req is None:
             return []
         transfers = [t for t in ctx.event_turns("transfer_to_human") if t >= req]

@@ -26,8 +26,8 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from voiceguard.classifier import DEFAULT_MODEL_PATH, AbuseModel, load_or_train
-from voiceguard.config import AuditConfig
+from voiceguard.classifier import DEFAULT_MODEL_PATH, INTENTS, Models, load_or_train
+from voiceguard.config import METADATA_POLICIES, AuditConfig
 from voiceguard.detectors import DEFAULT_DETECTORS, CallContext
 from voiceguard.detectors.calling_hours import zone
 from voiceguard.detectors.opt_out import opt_out_turn
@@ -68,34 +68,77 @@ def build_meta(call: CallRecord, ctx: CallContext) -> CallMeta:
     )
 
 
-def audit_calls(calls: list[CallRecord], model: AbuseModel, config: AuditConfig,
-                detectors=DEFAULT_DETECTORS) -> list[PerCallResult]:
-    """Run every per-call detector. Classifier scoring is batched across the list."""
-    t0 = time.perf_counter()
-    norms = [[normalize(t.text) for t in c.turns] for c in calls]
-    batch_texts, owners = [], []
+def _batch_scores(calls: list[CallRecord], norms: list[list[str]], models: Models):
+    """Score agent turns for abuse and borrower turns for intent, one batch each."""
+    agent_texts, agent_owners, b_texts, b_owners = [], [], [], []
     for ci, c in enumerate(calls):
         for ti, t in enumerate(c.turns):
-            if t.speaker == Speaker.AGENT and norms[ci][ti]:
-                batch_texts.append(norms[ci][ti])
-                owners.append((ci, ti))
-    scores = model.score(batch_texts)
-    per_call_scores: list[dict[int, float]] = [{} for _ in calls]
-    for (ci, ti), s in zip(owners, scores, strict=True):
-        per_call_scores[ci][ti] = float(s)
+            if not norms[ci][ti]:
+                continue
+            if t.speaker == Speaker.AGENT:
+                agent_texts.append(norms[ci][ti])
+                agent_owners.append((ci, ti))
+            else:
+                b_texts.append(norms[ci][ti])
+                b_owners.append((ci, ti))
+    # Agents reuse scripted lines (openings, disclosures, closings), so many turns
+    # are identical. Vectorising is the expensive part; do each distinct text once.
+    agent_uniq = list(dict.fromkeys(agent_texts))
+    abuse_by_text = dict(zip(agent_uniq, models.score(agent_uniq).tolist(), strict=True))
+    b_uniq = list(dict.fromkeys(b_texts))
+    intent_by_text = {
+        text: {name: float(p) for name, p in zip(INTENTS, row, strict=True) if name != "none"}
+        for text, row in zip(b_uniq, models.score_intents(b_uniq), strict=True)
+    }
+    abuse: list[dict[int, float]] = [{} for _ in calls]
+    for (ci, ti), text in zip(agent_owners, agent_texts, strict=True):
+        abuse[ci][ti] = abuse_by_text[text]
+    intents: list[dict[int, dict[str, float]]] = [{} for _ in calls]
+    for (ci, ti), text in zip(b_owners, b_texts, strict=True):
+        intents[ci][ti] = intent_by_text[text]
+    return abuse, intents
+
+
+def gate_low_confidence(call: CallRecord, violations: list[Violation],
+                        config: AuditConfig) -> list[Violation]:
+    """Mark transcript violations that rest on a turn the ASR was unsure about.
+
+    Nothing is dropped: the violation is still reported, it just cannot trigger
+    an automatic block on its own (see scoring.finalize).
+    """
+    out = []
+    for v in violations:
+        turns = [t for t in (v.turn_idx, v.trigger_turn) if t is not None]
+        if v.policy in METADATA_POLICIES or not turns:
+            out.append(v)
+            continue
+        conf = min(call.turns[t].asr_confidence for t in turns)
+        out.append(v.model_copy(update={
+            "confidence": conf, "asr_gated": conf < config.min_asr_confidence}))
+    return out
+
+
+def audit_calls(calls: list[CallRecord], model: Models, config: AuditConfig,
+                detectors=DEFAULT_DETECTORS) -> list[PerCallResult]:
+    """Run every per-call detector. Model scoring is batched across the list."""
+    t0 = time.perf_counter()
+    norms = [[normalize(t.text) for t in c.turns] for c in calls]
+    abuse, intents = _batch_scores(calls, norms, model)
     shared_ms = (time.perf_counter() - t0) * 1000 / max(1, len(calls))
 
     results = []
     for ci, call in enumerate(calls):
         t1 = time.perf_counter()
         ctx = CallContext(call=call, norm=norms[ci], config=config,
-                          abuse_scores=per_call_scores[ci])
-        violations: list[Violation] = []
+                          abuse_scores=abuse[ci], intent_scores=intents[ci])
         for det in detectors:
-            violations.extend(det.check(ctx))
+            ctx.found.extend(det.check(ctx))
+        violations = gate_low_confidence(call, ctx.found, config)
+        review = ctx.review_turns + [v.turn_idx for v in violations
+                                     if v.asr_gated and v.turn_idx is not None]
         verdict = CallVerdict(call_id=call.call_id, agent_id=call.agent_id,
                               borrower_id=call.borrower_id, violations=violations,
-                              review_turns=ctx.review_turns)
+                              review_turns=review)
         meta = build_meta(call, ctx)
         latency = shared_ms + (time.perf_counter() - t1) * 1000
         results.append(PerCallResult(verdict, meta, latency))
@@ -104,13 +147,13 @@ def audit_calls(calls: list[CallRecord], model: AbuseModel, config: AuditConfig,
 
 # ---------------------------------------------------------------- workers
 
-_W_MODEL: AbuseModel | None = None
+_W_MODEL: Models | None = None
 _W_CONFIG: AuditConfig | None = None
 
 
 def _init_worker(model_path: str, config: dict) -> None:
     global _W_MODEL, _W_CONFIG
-    _W_MODEL = AbuseModel.load(Path(model_path))
+    _W_MODEL = Models.load(Path(model_path))
     cfg = dict(config)
     cfg["disabled_policies"] = tuple(cfg.get("disabled_policies", ()))
     _W_CONFIG = AuditConfig(**cfg)
@@ -273,7 +316,7 @@ class StreamingAuditor:
     but contact counters and DNC are not touched a second time.
     """
 
-    def __init__(self, model: AbuseModel, config: AuditConfig | None = None,
+    def __init__(self, model: Models, config: AuditConfig | None = None,
                  store: StateStore | None = None, judge=None):
         self.model = model
         self.config = config or AuditConfig()

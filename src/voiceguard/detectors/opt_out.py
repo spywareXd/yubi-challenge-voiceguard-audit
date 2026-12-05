@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from voiceguard.detectors.base import CallContext, make_violation
-from voiceguard.detectors.lexicon import DEBT_TERMS, OPT_OUT
+from voiceguard.detectors.lexicon import DEBT_TERMS
 from voiceguard.models import Violation
 
 
 def opt_out_turn(ctx: CallContext) -> int | None:
     for i in ctx.borrower_turns:
-        if OPT_OUT.search(ctx.norm[i]):
+        if ctx.has_intent(i, "opt_out"):
             return i
     return None
 
@@ -31,6 +31,7 @@ class OptOutDetector:
             out.append(make_violation("dnc_not_recorded", o, ctx.norm[o], self.name))
         for i in ctx.agent_turns:
             if i > o and DEBT_TERMS.search(ctx.norm[i]):
-                out.append(make_violation("opt_out_ignored", i, ctx.norm[i], self.name))
+                v = make_violation("opt_out_ignored", i, ctx.norm[i], self.name)
+                out.append(v.model_copy(update={"trigger_turn": o}))
                 break
         return out

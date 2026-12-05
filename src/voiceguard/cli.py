@@ -6,11 +6,12 @@ import sys
 import time
 from pathlib import Path
 
-from voiceguard.classifier import DEFAULT_MODEL_PATH, AbuseModel
+from voiceguard.classifier import DEFAULT_MODEL_PATH, Models, load_or_train
 from voiceguard.config import AuditConfig
 from voiceguard.engine import default_workers, run_audit
 from voiceguard.report import evaluate, print_summary, summarize, write_reports
 from voiceguard.synth.generator import GenConfig, write_dataset
+from voiceguard.synth.ood import run_probes
 
 
 def _audit_file(calls: Path, labels: Path | None, args) -> dict:
@@ -20,7 +21,8 @@ def _audit_file(calls: Path, labels: Path | None, args) -> dict:
     metrics = None
     if labels and labels.exists():
         metrics = evaluate(result.verdicts, json.loads(labels.read_text(encoding="utf-8")))
-    report = summarize(result.verdicts, result.latencies_ms, result.stats, metrics)
+    ood = run_probes(load_or_train(args.model), config)
+    report = summarize(result.verdicts, result.latencies_ms, result.stats, metrics, ood)
     write_reports(report, result.verdicts, Path(args.out))
     print_summary(report)
     print(f"reports written to {Path(args.out).resolve()}")
@@ -49,9 +51,9 @@ def cmd_audit(args) -> None:
 
 def cmd_train(args) -> None:
     t0 = time.perf_counter()
-    model = AbuseModel.train(seed=args.seed)
+    model = Models.train(seed=args.seed)
     model.save(Path(args.model))
-    print(f"trained abuse classifier in {time.perf_counter() - t0:.1f}s -> {args.model}")
+    print(f"trained models in {time.perf_counter() - t0:.1f}s -> {args.model}")
 
 
 def cmd_serve(args) -> None:
@@ -92,7 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
     common(sp)
     sp.set_defaults(func=cmd_audit)
 
-    sp = sub.add_parser("train", help="train the abuse classifier")
+    sp = sub.add_parser("train", help="train the abuse and intent models")
     sp.add_argument("--model", default=str(DEFAULT_MODEL_PATH))
     sp.add_argument("--seed", type=int, default=0)
     sp.set_defaults(func=cmd_train)

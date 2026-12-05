@@ -45,3 +45,9 @@ def test_digit_runs_join_spaced_groups_but_not_words():
 def test_unicode_and_noise_do_not_crash():
     assert isinstance(normalize("नमस्ते 🙂 ₹₹ ,,, ---"), str)
     assert normalize("x" * 10000).startswith("x")
+
+
+def test_dotted_card_groups_are_digits_not_decimals():
+    assert digit_runs(normalize("card 4111.1111.1111.1111")) == ["4111111111111111"]
+    # an ordinary amount with paise stays an amount
+    assert normalize("rs 4500.50 is due") == "rs 4500.50 is due"

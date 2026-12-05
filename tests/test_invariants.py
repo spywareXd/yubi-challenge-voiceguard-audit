@@ -7,12 +7,15 @@
 5. robustness: arbitrary transcript text never crashes the pipeline
 6. DNC is absolute: any call after an opt-out is flagged
 7. monotonicity: adding a PII leak never lowers a call's severity
+8. ASR gating only reroutes: it never drops a violation, never raises an
+   action, and a call resting only on shaky turns is never auto-blocked
 """
 
 from __future__ import annotations
 
 import json
 import random
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from hypothesis import HealthCheck, given, settings
@@ -172,3 +175,42 @@ def test_adding_pii_never_lowers_severity(model, config, seed):
         assert v["max_severity"] >= base[cid]["max_severity"]
         assert v["max_severity"] == 4
         assert any(x["policy"] == "pii_exposure" for x in v["violations"])
+
+
+def _lower_confidence(records, seed, conf):
+    out = json.loads(json.dumps(records))
+    for r in out:
+        # keyed on call_id so every replay of a call gets the same change
+        rng = random.Random(f"{seed}-{r['call_id']}")
+        for t in r["turns"]:
+            if rng.random() < 0.3:
+                t["asr_confidence"] = conf
+    return out
+
+
+@FAST
+@given(seed=st.integers(0, 10_000))
+def test_gating_never_removes_a_violation(model, config, seed):
+    records, _ = _dataset(seed, n=60)
+    no_gate = replace(config, min_asr_confidence=0.0)
+    a = {v["call_id"]: v for v in _verdicts(records, model, no_gate)}
+    b = {v["call_id"]: v for v in _verdicts(records, model, config)}
+    for cid in a:
+        assert ({x["policy"] for x in a[cid]["violations"]}
+                == {x["policy"] for x in b[cid]["violations"]})
+
+
+@FAST
+@given(seed=st.integers(0, 10_000), conf=st.floats(0.0, 0.59))
+def test_low_confidence_never_raises_the_action(model, config, seed, conf):
+    ranks = {"pass": -1, "log": 0, "coach_agent": 1, "human_review": 2, "block_and_page": 3}
+    records, _ = _dataset(seed, n=60)
+    before = {v["call_id"]: v for v in _verdicts(records, model, config)}
+    after = {v["call_id"]: v for v in _verdicts(_lower_confidence(records, seed, conf),
+                                                model, config)}
+    for cid, v in after.items():
+        assert ranks[v["action"]] <= ranks[before[cid]["action"]]
+        gated = [x for x in v["violations"] if x["asr_gated"]]
+        if gated and len(gated) == len(v["violations"]):
+            assert v["action"] != "block_and_page"
+            assert not v["auto_actionable"]

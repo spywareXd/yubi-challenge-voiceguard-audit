@@ -63,3 +63,8 @@ def test_safe_numbers_are_not_flagged(audit, text):
 def test_borrower_reading_own_card_is_not_agent_violation(audit):
     call = with_turns([("borrower", "my card is 4111 1111 1111 1111")])
     assert "pii_exposure" not in audit(call).policies
+
+
+def test_dotted_card_is_caught(audit):
+    call = with_turns([("agent", "your card 4111.1111.1111.1111 is on file")])
+    assert "pii_exposure" in audit(call).policies

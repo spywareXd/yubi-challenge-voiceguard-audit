@@ -77,12 +77,16 @@ def evaluate(verdicts: list[CallVerdict], labels: dict[str, list[str]],
 
 
 def summarize(verdicts: list[CallVerdict], latencies_ms: list[float], stats: dict,
-              metrics: dict | None) -> dict:
+              metrics: dict | None, ood: dict | None = None) -> dict:
     lat = np.array(latencies_ms) if latencies_ms else np.zeros(1)
     by_agent = Counter()
+    gated = Counter()
     for v in verdicts:
         if v.max_severity >= 3:
             by_agent[v.agent_id] += 1
+        for x in v.violations:
+            if x.asr_gated:
+                gated[x.policy] += 1
     return {
         "stats": stats,
         "latency_ms": {k: round(float(np.percentile(lat, q)), 3)
@@ -95,7 +99,16 @@ def summarize(verdicts: list[CallVerdict], latencies_ms: list[float], stats: dic
             "calls_per_day_capacity": int(stats.get("throughput_calls_per_s", 0) * 86400),
             "target_calls_per_day": 100_000,
         },
+        "asr_gating": {
+            "gated_violations": sum(gated.values()),
+            "calls_routed_to_review": sum(
+                1 for v in verdicts if v.violations and not v.auto_actionable),
+            "calls_auto_actioned": sum(
+                1 for v in verdicts if v.violations and v.auto_actionable),
+            "gated_by_policy": dict(gated.most_common()),
+        },
         "metrics": metrics,
+        "ood_probes": ood,
     }
 
 
@@ -120,6 +133,18 @@ def print_summary(report: dict) -> None:
             ci = r["recall_ci95"] or ["-", "-"]
             print(f"{pol:<24}{r['support']:>8}{r['precision']:>8.3f}{r['recall']:>8.3f}"
                   f"{r['f1']:>8.3f}   [{ci[0]}, {ci[1]}]")
+    g = report.get("asr_gating")
+    if g:
+        print(f"\nasr gating         {g['gated_violations']:,} low-confidence violations, "
+              f"{g['calls_routed_to_review']:,} calls sent to review instead of auto action "
+              f"({g['calls_auto_actioned']:,} auto-actioned)")
+    o = report.get("ood_probes")
+    if o:
+        print(f"ood probes         {o['passed']}/{o['cases']} exact, positives caught "
+              f"{o['positives_caught']}/{o['positives']}, clean false alarms "
+              f"{o['clean_false_alarms']}/{o['clean']}")
+        for f in o["failures"]:
+            print(f"   miss {f['name']}: expected {f['expected']} got {f['got']}")
     print()
 
 
@@ -157,6 +182,17 @@ def _html(report: dict, verdicts: list[CallVerdict]) -> str:
         ("blocked + paged", f"{report['actions'].get('block_and_page', 0):,}"),
         ("micro F1", f"{m['micro']['f1']:.3f}" if m else "n/a"),
     ]
+    g, o = report.get("asr_gating"), report.get("ood_probes")
+    if g:
+        cards.append(("sent to review (low asr)", f"{g['calls_routed_to_review']:,}"))
+    if o:
+        cards.append(("ood probes passed", f"{o['passed']}/{o['cases']}"))
+    ood_rows = "".join(
+        f"<tr><td>{e(f['name'])}</td><td>{e(', '.join(f['expected']) or 'clean')}</td>"
+        f"<td>{e(', '.join(f['got']) or 'clean')}</td></tr>"
+        for f in (o["failures"] if o else []))
+    gated_rows = "".join(f"<tr><td>{e(p)}</td><td>{n}</td></tr>"
+                         for p, n in (g["gated_by_policy"].items() if g else []))
     card_html = "".join(f"<div class=card><b>{v}</b><span>{k}</span></div>" for k, v in cards)
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>VoiceGuard report</title>
 <style>
@@ -175,6 +211,10 @@ td,th{{border-bottom:1px solid #e2e5ea;padding:.45rem .6rem;text-align:left}}
 <h2>Detection quality (held-out phrasing)</h2>
 <table><tr><th>policy</th><th>severity</th><th>support</th><th>precision</th><th>recall</th>
 <th>F1</th><th>recall 95% CI</th></tr>{rows}</table>
+<h2>Hand-written out-of-distribution probes: misses</h2>
+<table><tr><th>probe</th><th>expected</th><th>got</th></tr>{ood_rows}</table>
+<h2>Violations held for review because of low ASR confidence</h2>
+<table><tr><th>policy</th><th>gated</th></tr>{gated_rows}</table>
 <h2>Highest-risk calls</h2>
 <table><tr><th>call</th><th>agent</th><th>risk</th><th>action</th><th>policies</th>
 <th>first evidence</th></tr>{cases}</table>

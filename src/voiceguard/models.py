@@ -37,6 +37,8 @@ class Account(BaseModel):
     due_date: date
     late_fee: float = Field(default=0.0, ge=0)
     settlement_offer: float | None = None
+    # concessions the lender has approved for this borrower, e.g. late_fee_waiver
+    allowed_concessions: list[str] = Field(default_factory=list)
 
 
 class CallRecord(BaseModel):
@@ -72,6 +74,11 @@ class Violation(BaseModel):
     turn_idx: int | None = None
     evidence: str = ""
     detector: str = ""
+    # the borrower turn that set this off, when it differs from turn_idx
+    trigger_turn: int | None = None
+    # ASR confidence of the weakest turn involved; low values gate auto-action
+    confidence: float = 1.0
+    asr_gated: bool = False
 
     def key(self) -> tuple:
         return (self.policy, self.turn_idx if self.turn_idx is not None else -1, self.evidence)
@@ -85,6 +92,8 @@ class CallVerdict(BaseModel):
     risk_score: float = 0.0
     max_severity: int = 0
     action: str = "pass"
+    # False when some violation rests on a low-confidence transcript turn
+    auto_actionable: bool = True
     review_turns: list[int] = Field(default_factory=list)
 
     @property
