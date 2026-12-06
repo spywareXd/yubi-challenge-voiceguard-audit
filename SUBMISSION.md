@@ -70,7 +70,7 @@ Cold build plus full run: 71s.
 
 ## 8. AI Assistance Audit Log
 
-**Tools:** Claude Code (Anthropic) for scaffolding, tests and refactors. I reviewed and ran everything.
+**Tools:** Claude for research; Claude Code (Anthropic) for scaffolding and tests. I debugged, fixed issues, and developed the remaining code with AI assistance, reviewing and running everything myself.
 
 **Flaws I caught:**
 1. **The AI-written DNC invariant test was wrong.** It treated an opt-out as effective from call start; Hypothesis found a call the detector correctly left unflagged. Fix: opt-outs take effect when their turn ends.
