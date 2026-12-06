@@ -3,7 +3,7 @@
 **Candidate Name:** Ashwin Raj
 **Institution & Roll Identifier:** Vellore Institute of Technology | 23BKT0103
 **GitHub Repository Link:** https://github.com/spywareXd/yubi-challenge-voiceguard-audit
-**Target Commit Hash:** 54bed3e0236f21a28411bc61594a2fc432304dce
+**Target Commit Hash:** ec6e9ff0d3fda9dea30d8a62ee37bada10591e95
 
 ## 1. Problem Definition
 
